@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>khHack 1–5 Controller</title>
+  <style>
+    :root { --bg:#0e1117; --panel:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#2f81f7; --ok:#2ea043; --err:#f85149; }
+    * { box-sizing:border-box; font-family:system-ui,-apple-system,sans-serif; }
+    body { margin:0; padding:24px; background:var(--bg); color:var(--text); }
+    .wrap { max-width:920px; margin:0 auto; display:grid; gap:16px; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px; }
+    h1 { margin:0 0 8px; font-size:1.4rem; }
+    .grid-2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; }
+    label { display:block; font-size:0.85rem; color:var(--muted); margin-bottom:4px; }
+    input,select,button { width:100%; padding:10px 12px; border-radius:8px; border:1px solid var(--border); background:#0d1117; color:var(--text); }
+    .servers { display:grid; gap:10px; margin-top:10px; }
+    .server-row { display:grid; grid-template-columns:1.5fr 1fr auto; gap:8px; align-items:center; }
+    .badge { font-size:0.8rem; padding:6px 10px; border-radius:999px; border:1px solid var(--border); white-space:nowrap; }
+    .badge.ok { border-color:var(--ok); color:#7ee787; }
+    .badge.err { border-color:var(--err); color:#ffa198; }
+    .actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:12px; }
+    button { cursor:pointer; background:var(--accent); border:none; font-weight:600; width:auto; padding:10px 18px; }
+    button.secondary { background:#21262d; border:1px solid var(--border); }
+    pre { background:#0d1117; border:1px solid var(--border); border-radius:8px; padding:12px; overflow:auto; max-height:320px; font-size:0.85rem; }
+    .hidden { display:none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Kahoot Render Controller (khHack1–5)</h1>
+      <div class="grid-2">
+        <div><label for="targetInput">Kahoot-Link oder Spiel-PIN</label><input id="targetInput" placeholder="z. B. 9284246 oder https://kahoot.it/?pin=9284246" /></div>
+        <div><label for="apiKeyInput">Optionaler API-Key (x-api-key)</label><input id="apiKeyInput" type="password" placeholder="Leer lassen, wenn nicht gesetzt" /></div>
+      </div>
+      <div class="grid-2" style="margin-top:12px;">
+        <div>
+          <label for="nameMode">Namens-Modus</label>
+          <select id="nameMode">
+            <option value="random">Zufällig generiert (5 Zeichen)</option>
+            <option value="per-server">Für jeden Server einzeln</option>
+            <option value="pattern">Nach Muster ({i} = 1..5, {rand} = Code)</option>
+            <option value="same">Alle Server gleich</option>
+          </select>
+        </div>
+        <div id="sharedNameWrap" class="hidden"><label id="sharedNameLabel" for="sharedNameInput">Name / Muster</label><input id="sharedNameInput" placeholder="z. B. Bot_{i}_{rand}" /></div>
+      </div>
+      <div class="servers" id="serverList"></div>
+      <div class="actions">
+        <button id="healthBtn" class="secondary" type="button">Health prüfen</button>
+        <button id="startBtn" type="button">Alle 5 Server starten</button>
+      </div>
+    </div>
+    <div class="card"><label>Live-Log</label><pre id="log">Bereit.</pre></div>
+  </div>
+  <script>
+    const DEFAULT_SERVERS = [1,2,3,4,5].map((n)=>`https://khhack${n}.onrender.com`);
+    const serverListEl=document.getElementById("serverList"), nameModeEl=document.getElementById("nameMode"), sharedNameWrapEl=document.getElementById("sharedNameWrap"), sharedNameLabelEl=document.getElementById("sharedNameLabel"), sharedNameInputEl=document.getElementById("sharedNameInput"), logEl=document.getElementById("log");
+    const log=(m)=>{ logEl.textContent+=`\n[${new Date().toLocaleTimeString("de-DE")}] ${m}`; logEl.scrollTop=logEl.scrollHeight; };
+    const randomCode=(len=5)=>{ const c="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", a=new Uint32Array(len); crypto.getRandomValues(a); return Array.from(a,(v)=>c[v%c.length]).join(""); };
+    function renderServers(){ serverListEl.innerHTML=""; const m=nameModeEl.value; DEFAULT_SERVERS.forEach((u,i)=>{ const r=document.createElement("div"); r.className="server-row"; r.innerHTML=`<input data-url value="${u}" /><input data-name placeholder="Name für Server ${i+1}" ${m==="per-server"?"":"disabled"} /><span class="badge" data-status>Idle</span>`; serverListEl.appendChild(r); }); }
+    function syncNameModeUi(){ const m=nameModeEl.value; sharedNameWrapEl.classList.toggle("hidden",m!=="pattern"&&m!=="same"); sharedNameLabelEl.textContent=m==="pattern"?"Muster ({i} = Nummer, {rand} = 5-Zeichen-Code)":"Gemeinsamer Nickname"; sharedNameInputEl.placeholder=m==="pattern"?"Bot_{i}_{rand}":"TeamAlpha"; renderServers(); }
+    function resolveTarget(){ const raw=document.getElementById("targetInput").value.trim(); if(!raw) throw new Error("Bitte Link oder PIN eingeben."); if(/^https?:\/\//i.test(raw)) return {url:raw,pin:null}; const pin=raw.replace(/\D/g,""); if(!pin) throw new Error("Ungültiger Link oder PIN."); return {url:null,pin}; }
+    function resolveNickname(i,custom){ const m=nameModeEl.value, s=sharedNameInputEl.value.trim(); if(m==="random") return randomCode(5); if(m==="same") return s||randomCode(5); if(m==="per-server") return custom.trim()||randomCode(5); return (s||"Bot_{i}_{rand}").replaceAll("{i}",String(i+1)).replaceAll("{rand}",randomCode(5)); }
+    function headers(){ const h={"Content-Type":"application/json"}, k=document.getElementById("apiKeyInput").value.trim(); if(k) h["x-api-key"]=k; return h; }
+    document.getElementById("healthBtn").onclick=async()=>{ for(const r of document.querySelectorAll(".server-row")){ const u=r.querySelector("[data-url]").value.trim().replace(/\/+$/,""), b=r.querySelector("[data-status]"); b.textContent="Prüfe..."; b.className="badge"; try{ const res=await fetch(`${u}/health`,{signal:AbortSignal.timeout(15000)}); const j=await res.json(); b.textContent=j.ok?"Online":"Fehler"; b.className=`badge ${j.ok?"ok":"err"}`; log(`${u} -> ${res.status}`); }catch(e){ b.textContent="Offline"; b.className="badge err"; log(`${u} -> ${e.message}`); } } };
+    document.getElementById("startBtn").onclick=async()=>{ let t; try{ t=resolveTarget(); }catch(e){ return alert(e.message); } await Promise.all([...document.querySelectorAll(".server-row")].map(async(r,i)=>{ const u=r.querySelector("[data-url]").value.trim().replace(/\/+$/,""), c=r.querySelector("[data-name]").value, b=r.querySelector("[data-status]"), nickname=resolveNickname(i,c); b.textContent="Läuft..."; b.className="badge"; try{ const res=await fetch(`${u}/join`,{method:"POST",headers:headers(),body:JSON.stringify({...t,nickname})}); const d=await res.json(); b.textContent=d.ok?`OK (${nickname})`:"Fehler"; b.className=`badge ${d.ok?"ok":"err"}`; log(`${u} -> ${res.status}: ${JSON.stringify(d)}`); }catch(e){ b.textContent="Netzwerkfehler"; b.className="badge err"; log(`${u} -> ${e.message}`); } })); };
+    nameModeEl.onchange=syncNameModeUi; syncNameModeUi();
+  </script>
+</body>
+</html>
