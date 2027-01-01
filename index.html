@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>khHack 1–5 Controller</title>
+  <title>kh-hack 1–5 Controller</title>
   <style>
     :root { --bg:#0e1117; --panel:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#2f81f7; --ok:#2ea043; --err:#f85149; }
     * { box-sizing:border-box; font-family:system-ui,-apple-system,sans-serif; }
@@ -29,7 +29,7 @@
 <body>
   <div class="wrap">
     <div class="card">
-      <h1>Kahoot Render Controller (khHack1–5)</h1>
+      <h1>Kahoot Render Controller (kh-hack-1–5)</h1>
       <div class="grid-2">
         <div><label for="targetInput">Kahoot-Link oder Spiel-PIN</label><input id="targetInput" placeholder="z. B. 9284246 oder https://kahoot.it/?pin=9284246" /></div>
         <div><label for="apiKeyInput">Optionaler API-Key (x-api-key)</label><input id="apiKeyInput" type="password" placeholder="Leer lassen, wenn nicht gesetzt" /></div>
@@ -49,24 +49,219 @@
       <div class="servers" id="serverList"></div>
       <div class="actions">
         <button id="healthBtn" class="secondary" type="button">Health prüfen</button>
+        <button id="resetBtn" class="secondary" type="button">Defaults wiederherstellen</button>
         <button id="startBtn" type="button">Alle 5 Server starten</button>
       </div>
     </div>
     <div class="card"><label>Live-Log</label><pre id="log">Bereit.</pre></div>
   </div>
   <script>
-    const DEFAULT_SERVERS = [1,2,3,4,5].map((n)=>`https://khhack${n}.onrender.com`);
-    const serverListEl=document.getElementById("serverList"), nameModeEl=document.getElementById("nameMode"), sharedNameWrapEl=document.getElementById("sharedNameWrap"), sharedNameLabelEl=document.getElementById("sharedNameLabel"), sharedNameInputEl=document.getElementById("sharedNameInput"), logEl=document.getElementById("log");
-    const log=(m)=>{ logEl.textContent+=`\n[${new Date().toLocaleTimeString("de-DE")}] ${m}`; logEl.scrollTop=logEl.scrollHeight; };
-    const randomCode=(len=5)=>{ const c="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", a=new Uint32Array(len); crypto.getRandomValues(a); return Array.from(a,(v)=>c[v%c.length]).join(""); };
-    function renderServers(){ serverListEl.innerHTML=""; const m=nameModeEl.value; DEFAULT_SERVERS.forEach((u,i)=>{ const r=document.createElement("div"); r.className="server-row"; r.innerHTML=`<input data-url value="${u}" /><input data-name placeholder="Name für Server ${i+1}" ${m==="per-server"?"":"disabled"} /><span class="badge" data-status>Idle</span>`; serverListEl.appendChild(r); }); }
-    function syncNameModeUi(){ const m=nameModeEl.value; sharedNameWrapEl.classList.toggle("hidden",m!=="pattern"&&m!=="same"); sharedNameLabelEl.textContent=m==="pattern"?"Muster ({i} = Nummer, {rand} = 5-Zeichen-Code)":"Gemeinsamer Nickname"; sharedNameInputEl.placeholder=m==="pattern"?"Bot_{i}_{rand}":"TeamAlpha"; renderServers(); }
-    function resolveTarget(){ const raw=document.getElementById("targetInput").value.trim(); if(!raw) throw new Error("Bitte Link oder PIN eingeben."); if(/^https?:\/\//i.test(raw)) return {url:raw,pin:null}; const pin=raw.replace(/\D/g,""); if(!pin) throw new Error("Ungültiger Link oder PIN."); return {url:null,pin}; }
-    function resolveNickname(i,custom){ const m=nameModeEl.value, s=sharedNameInputEl.value.trim(); if(m==="random") return randomCode(5); if(m==="same") return s||randomCode(5); if(m==="per-server") return custom.trim()||randomCode(5); return (s||"Bot_{i}_{rand}").replaceAll("{i}",String(i+1)).replaceAll("{rand}",randomCode(5)); }
-    function headers(){ const h={"Content-Type":"application/json"}, k=document.getElementById("apiKeyInput").value.trim(); if(k) h["x-api-key"]=k; return h; }
-    document.getElementById("healthBtn").onclick=async()=>{ for(const r of document.querySelectorAll(".server-row")){ const u=r.querySelector("[data-url]").value.trim().replace(/\/+$/,""), b=r.querySelector("[data-status]"); b.textContent="Prüfe..."; b.className="badge"; try{ const res=await fetch(`${u}/health`,{signal:AbortSignal.timeout(15000)}); const j=await res.json(); b.textContent=j.ok?"Online":"Fehler"; b.className=`badge ${j.ok?"ok":"err"}`; log(`${u} -> ${res.status}`); }catch(e){ b.textContent="Offline"; b.className="badge err"; log(`${u} -> ${e.message}`); } } };
-    document.getElementById("startBtn").onclick=async()=>{ let t; try{ t=resolveTarget(); }catch(e){ return alert(e.message); } await Promise.all([...document.querySelectorAll(".server-row")].map(async(r,i)=>{ const u=r.querySelector("[data-url]").value.trim().replace(/\/+$/,""), c=r.querySelector("[data-name]").value, b=r.querySelector("[data-status]"), nickname=resolveNickname(i,c); b.textContent="Läuft..."; b.className="badge"; try{ const res=await fetch(`${u}/join`,{method:"POST",headers:headers(),body:JSON.stringify({...t,nickname})}); const d=await res.json(); b.textContent=d.ok?`OK (${nickname})`:"Fehler"; b.className=`badge ${d.ok?"ok":"err"}`; log(`${u} -> ${res.status}: ${JSON.stringify(d)}`); }catch(e){ b.textContent="Netzwerkfehler"; b.className="badge err"; log(`${u} -> ${e.message}`); } })); };
-    nameModeEl.onchange=syncNameModeUi; syncNameModeUi();
+    const STORAGE_KEY = "kh_hack_controller_state_v1";
+    const DEFAULT_SERVERS = [1,2,3,4,5].map((n)=>`https://kh-hack-${n}.onrender.com`);
+
+    const serverListEl = document.getElementById("serverList");
+    const nameModeEl = document.getElementById("nameMode");
+    const sharedNameWrapEl = document.getElementById("sharedNameWrap");
+    const sharedNameLabelEl = document.getElementById("sharedNameLabel");
+    const sharedNameInputEl = document.getElementById("sharedNameInput");
+    const targetInputEl = document.getElementById("targetInput");
+    const apiKeyInputEl = document.getElementById("apiKeyInput");
+    const logEl = document.getElementById("log");
+
+    let state = loadState();
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return defaultState();
+        const parsed = JSON.parse(raw);
+        const servers = Array.isArray(parsed.servers) && parsed.servers.length === 5
+          ? parsed.servers.map((u, i) => (typeof u === "string" && u.trim() ? u.trim() : DEFAULT_SERVERS[i]))
+          : [...DEFAULT_SERVERS];
+        const customNames = Array.isArray(parsed.customNames) && parsed.customNames.length === 5
+          ? parsed.customNames.map((s) => (typeof s === "string" ? s : ""))
+          : ["", "", "", "", ""];
+        return {
+          target: typeof parsed.target === "string" ? parsed.target : "",
+          apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
+          nameMode: typeof parsed.nameMode === "string" ? parsed.nameMode : "random",
+          sharedName: typeof parsed.sharedName === "string" ? parsed.sharedName : "",
+          servers,
+          customNames,
+        };
+      } catch {
+        return defaultState();
+      }
+    }
+
+    function defaultState() {
+      return {
+        target: "",
+        apiKey: "",
+        nameMode: "random",
+        sharedName: "",
+        servers: [...DEFAULT_SERVERS],
+        customNames: ["", "", "", "", ""],
+      };
+    }
+
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch {
+        // Storage-Fehler (z. B. Quota/Private Mode) ignorieren
+      }
+    }
+
+    const log = (m) => {
+      logEl.textContent += `\n[${new Date().toLocaleTimeString("de-DE")}] ${m}`;
+      logEl.scrollTop = logEl.scrollHeight;
+    };
+
+    const randomCode = (len = 5) => {
+      const c = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+      const a = new Uint32Array(len);
+      crypto.getRandomValues(a);
+      return Array.from(a, (v) => c[v % c.length]).join("");
+    };
+
+    function renderServers() {
+      serverListEl.innerHTML = "";
+      const m = state.nameMode;
+      state.servers.forEach((u, i) => {
+        const r = document.createElement("div");
+        r.className = "server-row";
+        const urlInput = document.createElement("input");
+        urlInput.dataset.url = "1";
+        urlInput.value = u;
+        urlInput.addEventListener("input", () => {
+          state.servers[i] = urlInput.value.trim();
+          saveState();
+        });
+
+        const nameInput = document.createElement("input");
+        nameInput.dataset.name = "1";
+        nameInput.placeholder = `Name für Server ${i + 1}`;
+        nameInput.value = state.customNames[i] || "";
+        nameInput.disabled = m !== "per-server";
+        nameInput.addEventListener("input", () => {
+          state.customNames[i] = nameInput.value;
+          saveState();
+        });
+
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.dataset.status = "1";
+        badge.textContent = "Idle";
+
+        r.append(urlInput, nameInput, badge);
+        serverListEl.appendChild(r);
+      });
+    }
+
+    function syncNameModeUi() {
+      const m = state.nameMode;
+      nameModeEl.value = m;
+      sharedNameInputEl.value = state.sharedName;
+      sharedNameWrapEl.classList.toggle("hidden", m !== "pattern" && m !== "same");
+      sharedNameLabelEl.textContent = m === "pattern"
+        ? "Muster ({i} = Nummer, {rand} = 5-Zeichen-Code)"
+        : "Gemeinsamer Nickname";
+      sharedNameInputEl.placeholder = m === "pattern" ? "Bot_{i}_{rand}" : "TeamAlpha";
+      renderServers();
+    }
+
+    function resolveTarget() {
+      const raw = targetInputEl.value.trim();
+      if (!raw) throw new Error("Bitte Link oder PIN eingeben.");
+      if (/^https?:\/\//i.test(raw)) return { url: raw, pin: null };
+      const pin = raw.replace(/\D/g, "");
+      if (!pin) throw new Error("Ungültiger Link oder PIN.");
+      return { url: null, pin };
+    }
+
+    function resolveNickname(i, custom) {
+      const m = state.nameMode;
+      const s = state.sharedName.trim();
+      if (m === "random") return randomCode(5);
+      if (m === "same") return s || randomCode(5);
+      if (m === "per-server") return custom.trim() || randomCode(5);
+      return (s || "Bot_{i}_{rand}").replaceAll("{i}", String(i + 1)).replaceAll("{rand}", randomCode(5));
+    }
+
+    function headers() {
+      const h = { "Content-Type": "application/json" };
+      const k = apiKeyInputEl.value.trim();
+      if (k) h["x-api-key"] = k;
+      return h;
+    }
+
+    targetInputEl.value = state.target;
+    apiKeyInputEl.value = state.apiKey;
+
+    targetInputEl.addEventListener("input", () => { state.target = targetInputEl.value; saveState(); });
+    apiKeyInputEl.addEventListener("input", () => { state.apiKey = apiKeyInputEl.value; saveState(); });
+    sharedNameInputEl.addEventListener("input", () => { state.sharedName = sharedNameInputEl.value; saveState(); });
+    nameModeEl.addEventListener("change", () => { state.nameMode = nameModeEl.value; saveState(); syncNameModeUi(); });
+
+    document.getElementById("resetBtn").onclick = () => {
+      state = defaultState();
+      targetInputEl.value = "";
+      apiKeyInputEl.value = "";
+      saveState();
+      syncNameModeUi();
+      log("Defaults (kh-hack-1 bis kh-hack-5) wiederhergestellt.");
+    };
+
+    document.getElementById("healthBtn").onclick = async () => {
+      for (const r of document.querySelectorAll(".server-row")) {
+        const u = r.querySelector("[data-url]").value.trim().replace(/\/+$/, "");
+        const b = r.querySelector("[data-status]");
+        b.textContent = "Prüfe...";
+        b.className = "badge";
+        try {
+          const res = await fetch(`${u}/health`, { signal: AbortSignal.timeout(15000) });
+          const j = await res.json();
+          b.textContent = j.ok ? "Online" : "Fehler";
+          b.className = `badge ${j.ok ? "ok" : "err"}`;
+          log(`${u} -> ${res.status}`);
+        } catch (e) {
+          b.textContent = "Offline";
+          b.className = "badge err";
+          log(`${u} -> ${e.message}`);
+        }
+      }
+    };
+
+    document.getElementById("startBtn").onclick = async () => {
+      let t;
+      try { t = resolveTarget(); } catch (e) { return alert(e.message); }
+      await Promise.all([...document.querySelectorAll(".server-row")].map(async (r, i) => {
+        const u = r.querySelector("[data-url]").value.trim().replace(/\/+$/, "");
+        const c = r.querySelector("[data-name]").value;
+        const b = r.querySelector("[data-status]");
+        const nickname = resolveNickname(i, c);
+        b.textContent = "Läuft...";
+        b.className = "badge";
+        try {
+          const res = await fetch(`${u}/join`, {
+            method: "POST",
+            headers: headers(),
+            body: JSON.stringify({ ...t, nickname }),
+          });
+          const d = await res.json();
+          b.textContent = d.ok ? `OK (${nickname})` : "Fehler";
+          b.className = `badge ${d.ok ? "ok" : "err"}`;
+          log(`${u} -> ${res.status}: ${JSON.stringify(d)}`);
+        } catch (e) {
+          b.textContent = "Netzwerkfehler";
+          b.className = "badge err";
+          log(`${u} -> ${e.message}`);
+        }
+      }));
+    };
+
+    syncNameModeUi();
   </script>
 </body>
 </html>
